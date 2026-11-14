@@ -496,11 +496,11 @@ function handleImgError(e: Event) {
       <!-- Queue Button -->
       <button
         @click="toggleQueue"
-        class="queue-toggle p-1.5 rounded-[7px] hover:text-[var(--text-primary)] hover:bg-[var(--card-hover)] transition-colors shrink-0"
+        class="queue-toggle p-1.5 rounded-[7px] hover:text-[var(--text-primary)] hover:bg-[var(--card-hover)] transition-colors shrink-0 cursor-pointer"
         :class="playerState.isQueueOpen ? 'text-[var(--accent)] bg-[var(--accent-soft)]' : ''"
         title="当前播放队列"
       >
-        <ListMusic class="w-4 h-4" :stroke-width="1.8" />
+        <ListMusic class="w-4 h-4 pointer-events-none" :stroke-width="1.8" />
       </button>
     </div>
   </footer>

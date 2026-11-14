@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { onMounted, onUnmounted } from "vue";
 import { X, Trash2 } from "lucide-vue-next";
 import { playerState, playerActions } from "../store/player";
 import type { Song } from "../types";
@@ -10,12 +11,28 @@ function close() {
 function playSong(song: Song) {
   playerActions.playSong(song);
 }
+
+function handleDocumentClick(e: MouseEvent) {
+  if (!playerState.isQueueOpen) return;
+  const target = e.target as HTMLElement;
+  // 点击播放队列内部或底栏的队列按钮时不触发外部点击关闭
+  if (target.closest(".queue-drawer, .queue-toggle")) return;
+  playerState.isQueueOpen = false;
+}
+
+onMounted(() => {
+  window.addEventListener("click", handleDocumentClick);
+});
+
+onUnmounted(() => {
+  window.removeEventListener("click", handleDocumentClick);
+});
 </script>
 
 <template>
   <div
     v-if="playerState.isQueueOpen"
-    class="queue-drawer fixed inset-y-0 right-0 w-80 bg-[var(--popover-bg)]/95 backdrop-blur-2xl border-l border-[var(--border)] z-40 shadow-2xl flex flex-col select-none animate-in slide-in-from-right duration-200"
+    class="queue-drawer fixed top-[44px] bottom-[80px] right-0 w-80 bg-[var(--popover-bg)]/98 backdrop-blur-2xl border-l border-[var(--border)] z-40 shadow-2xl flex flex-col select-none animate-in slide-in-from-right duration-200"
   >
     <!-- Drawer Header -->
     <header class="h-14 px-4 flex items-center justify-between border-b border-[var(--border)] shrink-0">
