@@ -14,6 +14,7 @@ import {
   SkipBack,
   SkipForward,
   ListMusic,
+  MessageSquare,
 } from "lucide-vue-next";
 import { playerState, playerActions } from "../store/player";
 import { DEFAULT_COVER_URL } from "../services/api";
@@ -23,6 +24,67 @@ const isHoveringProgress = ref(false);
 const hoverTime = ref(0);
 const hoverPosition = ref(0);
 const isQualityMenuOpen = ref(false);
+const isVolumeHovered = ref(false);
+const isVolumeActive = ref(false);
+const volumeTrackRef = ref<HTMLElement | null>(null);
+
+let volumeLeaveTimer: number | null = null;
+
+function handleVolumeMouseEnter() {
+  if (volumeLeaveTimer !== null) {
+    clearTimeout(volumeLeaveTimer);
+    volumeLeaveTimer = null;
+  }
+  isVolumeHovered.value = true;
+}
+
+function handleVolumeMouseLeave() {
+  if (volumeLeaveTimer !== null) {
+    clearTimeout(volumeLeaveTimer);
+  }
+  volumeLeaveTimer = window.setTimeout(() => {
+    isVolumeHovered.value = false;
+    volumeLeaveTimer = null;
+  }, 220);
+}
+
+const effectiveVolumePercent = computed(() => {
+  if (playerState.isMuted) return 0;
+  return Math.max(0, Math.min(100, Math.round(playerState.volume * 100)));
+});
+
+function updateVolumeFromPointer(e: MouseEvent) {
+  if (!volumeTrackRef.value) return;
+  const rect = volumeTrackRef.value.getBoundingClientRect();
+  const offsetY = e.clientY - rect.top;
+  const ratio = Math.max(0, Math.min(1, 1 - offsetY / rect.height));
+  playerActions.setVolume(parseFloat(ratio.toFixed(2)));
+}
+
+function onVolumeMouseDown(e: MouseEvent) {
+  e.preventDefault();
+  handleVolumeMouseEnter();
+  isVolumeActive.value = true;
+  updateVolumeFromPointer(e);
+
+  const onMouseMove = (ev: MouseEvent) => {
+    updateVolumeFromPointer(ev);
+  };
+  const onMouseUp = () => {
+    isVolumeActive.value = false;
+    window.removeEventListener("mousemove", onMouseMove);
+    window.removeEventListener("mouseup", onMouseUp);
+  };
+  window.addEventListener("mousemove", onMouseMove);
+  window.addEventListener("mouseup", onMouseUp);
+}
+
+function handleVolumeWheel(e: WheelEvent) {
+  e.preventDefault();
+  const delta = e.deltaY < 0 ? 0.05 : -0.05;
+  const newVol = Math.max(0, Math.min(1, playerState.volume + delta));
+  playerActions.setVolume(parseFloat(newVol.toFixed(2)));
+}
 
 const qualityBadgeMap: Record<SongQuality, string> = {
   jymaster: "MASTER",
@@ -73,8 +135,27 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  if (volumeLeaveTimer !== null) {
+    clearTimeout(volumeLeaveTimer);
+    volumeLeaveTimer = null;
+  }
   window.removeEventListener("click", closeQualityMenu);
 });
+
+function formatCommentBadge(count: number): string {
+  if (!count) return "";
+  if (count >= 10000) return (count / 10000).toFixed(1) + "w";
+  if (count >= 1000) return "999+";
+  return count.toString();
+}
+
+function handleToggleComments() {
+  if (playerState.isVinylOpen && playerState.vinylActiveTab === "comments") {
+    playerState.isVinylOpen = false;
+  } else {
+    playerActions.openVinylWithTab("comments");
+  }
+}
 
 const isLiked = computed(() => {
   return playerState.currentSong ? playerActions.isLiked(playerState.currentSong.id) : false;
@@ -108,10 +189,7 @@ function handleProgressHover(e: MouseEvent) {
   hoverTime.value = (hoverX / rect.width) * playerState.duration;
 }
 
-function handleVolumeChange(e: Event) {
-  const target = e.target as HTMLInputElement;
-  playerActions.setVolume(parseFloat(target.value));
-}
+
 
 function openVinyl() {
   playerState.isVinylOpen = true;
@@ -131,7 +209,7 @@ function handleImgError(e: Event) {
 
 <template>
   <footer
-    class="player-bar h-[80px] w-full px-5 flex items-center justify-between select-none border-t border-[var(--player-border)] bg-[var(--player-bg)] backdrop-blur-xl z-40 relative shadow-2xl"
+    class="player-bar h-[80px] w-full px-5 flex items-center justify-between select-none border-t border-[var(--player-border)] bg-[var(--player-bg)] z-40 relative shadow-2xl"
   >
     <!-- Left: Track Information -->
     <div class="player-track-info flex items-center gap-3 w-1/4 min-w-[210px]">
@@ -178,7 +256,7 @@ function handleImgError(e: Event) {
     </div>
 
     <!-- Center: Playback Controls & Progress Bar -->
-    <div class="player-center-controls flex flex-col items-center gap-1.5 w-1/2 max-w-xl">
+    <div class="player-center-controls flex flex-col items-center gap-1.5 w-1/2 max-w-xl relative -translate-x-[35px]">
       <!-- Transport Buttons -->
       <div class="flex items-center gap-5 text-[var(--text-secondary)]">
         <!-- Play Mode Toggle -->
@@ -226,10 +304,10 @@ function handleImgError(e: Event) {
           <SkipForward class="w-4 h-4 fill-current" />
         </button>
 
-        <!-- Vinyl Disc Fullscreen Button -->
+        <!-- Vinyl Disc Fullscreen Button (黑胶切换组件向右移动) -->
         <button
           @click="openVinyl"
-          class="hover:text-[var(--accent)] transition-colors p-1"
+          class="hover:text-[var(--accent)] transition-all p-1 ml-6 translate-x-[20px] cursor-pointer"
           title="打开黑胶唱片与全屏歌词"
         >
           <Disc3
@@ -260,9 +338,9 @@ function handleImgError(e: Event) {
           </div>
 
           <!-- Progress Bar Track -->
-          <div class="w-full h-[3px] bg-[var(--card-hover)] border border-[var(--border-subtle)] rounded-full overflow-hidden group-hover:h-[5px] transition-all">
+          <div class="w-full h-[3px] bg-[var(--card-hover)] border border-[var(--border-subtle)] rounded-full overflow-hidden group-hover:h-[5px] transition-[height] duration-150">
             <div
-              class="h-full bg-[var(--accent)] rounded-full transition-all duration-100"
+              class="h-full bg-[var(--accent)] rounded-full"
               :style="{ width: `${progressPercent}%` }"
             ></div>
           </div>
@@ -344,28 +422,76 @@ function handleImgError(e: Event) {
         </div>
       </div>
 
-      <!-- Volume -->
-      <div class="player-volume-control flex items-center gap-1.5 shrink-0">
+      <!-- Volume Control (Vertical Hover/Focus Popover) -->
+      <div
+        class="volume-control-wrapper relative flex items-center justify-center shrink-0"
+        @mouseenter="handleVolumeMouseEnter"
+        @mouseleave="handleVolumeMouseLeave"
+        @mousemove="handleVolumeMouseEnter"
+        @wheel="handleVolumeWheel"
+      >
+        <!-- Floating Vertical Volume Slider Popover (-20% Height & Width, 100% Centered Indicator, 贴紧图标并添加隐形桥接区) -->
+        <div
+          v-show="isVolumeHovered || isVolumeActive"
+          class="absolute bottom-full left-1/2 -translate-x-1/2 mb-1 px-2 py-2 rounded-[11px] bg-[var(--popover-bg)]/95 border border-[var(--border)] shadow-2xl backdrop-blur-xl flex flex-col items-center gap-1.5 z-50 animate-in fade-in slide-in-from-bottom-2 duration-150 select-none cursor-default after:content-[''] after:absolute after:top-full after:left-0 after:right-0 after:h-3"
+          style="box-shadow: 0 10px 25px -4px rgba(0, 0, 0, 0.4);"
+        >
+          <!-- Volume Percentage Text -->
+          <span class="text-[9px] font-mono font-bold text-[var(--accent)] select-none leading-none">
+            {{ playerState.isMuted ? '静音' : `${effectiveVolumePercent}%` }}
+          </span>
+
+          <!-- Vertical Slider Interactive Track (Height: 70px, down 20% from 88px) -->
+          <div
+            ref="volumeTrackRef"
+            @mousedown="onVolumeMouseDown"
+            class="relative w-4 h-[70px] flex items-center justify-center cursor-pointer group/slider py-1"
+            title="调节音量"
+          >
+            <!-- Background Track (3px wide, rounded, down 20% from 4px) -->
+            <div class="relative w-[3px] h-full bg-[var(--card-hover)] border border-[var(--border-subtle)] rounded-full overflow-hidden">
+              <!-- Filled Volume Track (bottom up) -->
+              <div
+                class="absolute bottom-0 left-0 right-0 bg-[var(--accent)] rounded-full transition-all duration-75"
+                :style="{ height: `${effectiveVolumePercent}%` }"
+              ></div>
+            </div>
+
+            <!-- Volume Knob / Indicator Dot (8px diameter, 100% DEAD CENTER on the track!) -->
+            <div
+              class="absolute left-1/2 -translate-x-1/2 w-2 h-2 rounded-full bg-[var(--accent)] border border-white/80 shadow-[0_1px_4px_rgba(0,0,0,0.4)] pointer-events-none transition-transform group-hover/slider:scale-125"
+              :style="{ bottom: `calc(${effectiveVolumePercent}% - 4px)` }"
+            ></div>
+          </div>
+        </div>
+
+        <!-- Volume Icon Button (Always visible) -->
         <button
           @click="playerActions.toggleMute()"
-          class="hover:text-[var(--text-primary)] transition-colors p-1"
-          :title="playerState.isMuted ? '取消静音' : '静音'"
+          class="p-1.5 rounded-[7px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--card-hover)] transition-colors cursor-pointer"
+          :title="playerState.isMuted ? '取消静音' : `音量: ${Math.round(playerState.volume * 100)}% (点击静音)`"
         >
-          <VolumeX v-if="playerState.isMuted || playerState.volume === 0" class="w-3.5 h-3.5 text-[#ec4141]" />
-          <Volume1 v-else-if="playerState.volume < 0.5" class="w-3.5 h-3.5" />
-          <Volume2 v-else class="w-3.5 h-3.5" />
+          <VolumeX v-if="playerState.isMuted || playerState.volume === 0" class="w-4 h-4 text-[var(--accent)]" />
+          <Volume1 v-else-if="playerState.volume < 0.5" class="w-4 h-4" />
+          <Volume2 v-else class="w-4 h-4" />
         </button>
-
-        <input
-          type="range"
-          min="0"
-          max="1"
-          step="0.01"
-          :value="playerState.isMuted ? 0 : playerState.volume"
-          @input="handleVolumeChange"
-          class="volume-slider w-16 h-[3px] bg-[var(--card-hover)] rounded-full appearance-none cursor-pointer accent-[var(--accent)]"
-        />
       </div>
+
+      <!-- Comments Toggle Button -->
+      <button
+        @click="handleToggleComments"
+        class="comments-toggle p-1.5 rounded-[7px] hover:text-[var(--text-primary)] hover:bg-[var(--card-hover)] transition-colors shrink-0 relative cursor-pointer"
+        :class="playerState.isVinylOpen && playerState.vinylActiveTab === 'comments' ? 'text-[var(--accent)] bg-[var(--accent-soft)]' : ''"
+        title="查看歌曲评论"
+      >
+        <MessageSquare class="w-4 h-4" :stroke-width="1.8" />
+        <span
+          v-if="playerState.commentCount > 0"
+          class="absolute -top-1 -right-1 text-[8px] px-1 py-0.2 rounded-full bg-[var(--accent)] text-[var(--accent-text)] font-mono font-bold scale-90 shadow-sm leading-none"
+        >
+          {{ formatCommentBadge(playerState.commentCount) }}
+        </span>
+      </button>
 
       <!-- Queue Button -->
       <button

@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted } from "vue";
+import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   House,
   TrendingUp,
@@ -13,6 +15,7 @@ import {
   Moon,
   LogOut,
   UserRound,
+  Sparkles,
 } from "lucide-vue-next";
 import { api, DEFAULT_COVER_URL } from "../services/api";
 import { playerState, playerActions } from "../store/player";
@@ -34,6 +37,7 @@ const hotKeywords = ref<{ searchWord: string; score: number }[]>([]);
 const mainNavItems = [
   { id: "discover", label: "发现音乐", icon: House },
   { id: "toplist", label: "权威榜单", icon: TrendingUp },
+  { id: "xiaoma", label: "小马喜欢", icon: Sparkles },
 ];
 
 const musicNavItems = [
@@ -74,16 +78,31 @@ function handleCoverError(e: Event) {
     target.src = DEFAULT_COVER_URL;
   }
 }
+
+const appWindow = getCurrentWindow();
+
+function startSidebarDrag(event: MouseEvent) {
+  if (event.button !== 0) return;
+  if (event.detail > 1) return;
+  const target = event.target as HTMLElement;
+  if (target.closest("button, input, textarea, a, select, [role='button'], .no-drag")) return;
+  invoke("drag_window").catch(() => {
+    appWindow.startDragging().catch(() => {});
+  });
+}
 </script>
 
 <template>
   <aside class="app-sidebar w-[240px] h-full flex flex-col px-4 pt-4 pb-3.5 shrink-0 border-r border-[var(--border)] bg-[var(--sidebar-bg)] select-none relative z-30">
-    <!-- Brand Logo & Slogan -->
-    <div class="sidebar-brand flex items-center gap-3 px-1 mb-4">
-      <span class="w-9 h-9 rounded-[10px] bg-[var(--accent-soft)] border border-[var(--accent-border)] flex items-center justify-center text-[var(--accent)] shadow-sm shrink-0">
-        <Disc3 class="w-5 h-5 animate-spin-slow" :class="{ paused: !playerState.isPlaying }" :stroke-width="1.8" />
+    <!-- Brand Logo & Slogan (Draggable Area at Top of Sidebar) -->
+    <div
+      @mousedown="startSidebarDrag"
+      class="sidebar-brand flex items-center gap-3 px-1 mb-4 cursor-default select-none"
+    >
+      <span class="w-9 h-9 rounded-[10px] bg-[var(--accent-soft)] border border-[var(--accent-border)] flex items-center justify-center text-[var(--accent)] shadow-sm shrink-0 pointer-events-none">
+        <Disc3 class="w-5 h-5 animate-spin-slow pointer-events-none" :class="{ paused: !playerState.isPlaying }" :stroke-width="1.8" />
       </span>
-      <span class="min-w-0">
+      <span class="min-w-0 pointer-events-none">
         <strong class="block text-[14px] font-bold text-[var(--text-primary)] leading-tight tracking-tight">雾岛 FM</strong>
         <small class="block mt-0.5 text-[10px] text-[var(--text-muted)] leading-none font-medium">让音乐陪你慢下来</small>
       </span>

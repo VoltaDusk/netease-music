@@ -139,6 +139,8 @@
 
 .animate-spin-slow {
   animation: spin-slow 22s linear infinite;
+  will-change: transform;
+  transform: translateZ(0);
 }
 
 .paused {
@@ -149,6 +151,7 @@
 .tonearm {
   transform-origin: 24px 24px;
   transition: transform 0.6s cubic-bezier(0.2, 0.8, 0.2, 1);
+  will-change: transform;
 }
 
 .tonearm-playing {
@@ -159,14 +162,23 @@
   transform: rotate(-32deg);
 }
 
-/* Equalizer Wave Bar Animation */
+/* Equalizer Wave Bar Animation (GPU accelerated scaleY, zero reflow/layout thrashing) */
 @keyframes wave-bar {
   0%, 100% {
-    height: 3px;
+    transform: scaleY(0.2);
   }
   50% {
-    height: 14px;
+    transform: scaleY(1);
   }
+}
+
+.wave-bar-1,
+.wave-bar-2,
+.wave-bar-3,
+.wave-bar-4 {
+  height: 12px;
+  transform-origin: bottom;
+  will-change: transform;
 }
 
 .wave-bar-1 {
@@ -180,6 +192,12 @@
 }
 .wave-bar-4 {
   animation: wave-bar 0.8s ease-in-out 0.1s infinite;
+}
+
+/* Player Bar Hardware Layer Promotion (防止进度条和时间刷新导致全窗口脏区重绘) */
+.player-bar {
+  transform: translateZ(0);
+  will-change: transform;
 }
 
 /* Vinyl disc center play button hover state */
@@ -210,6 +228,31 @@
 
 html.light .cover-ring::after {
   border-color: rgba(0, 0, 0, 0.12);
+}
+
+/* Tauri Window Dragging & TitleBar Regions */
+[data-tauri-drag-region] {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+[data-tauri-drag-region="deep"] {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+.no-drag,
+.no-drag *,
+button,
+button *,
+input,
+textarea,
+select,
+[role="button"],
+.window-controls,
+.window-controls * {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
 }
 
 /* Shimmer placeholder */

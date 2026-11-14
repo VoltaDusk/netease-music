@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount } from "vue";
+import { ref, watch, onMounted, onBeforeUnmount } from "vue";
 import { Activity, Sparkles, Waves, BarChart2 } from "lucide-vue-next";
 import { playerState, getAudioAnalyser } from "../store/player";
 
@@ -21,7 +21,29 @@ function toggleMode() {
   const nextIndex = (currentIndex + 1) % modeList.length;
   currentMode.value = modeList[nextIndex].key;
   localStorage.setItem("cloudmusic_spectrum_mode", currentMode.value);
+  startLoop();
 }
+
+function startLoop() {
+  if (animationFrameId === null) {
+    lastTimestamp = performance.now();
+    animationFrameId = requestAnimationFrame(render);
+  }
+}
+
+watch(
+  () => playerState.isPlaying,
+  (playing) => {
+    if (playing) startLoop();
+  }
+);
+
+watch(
+  () => [playerState.volume, playerState.isMuted, currentMode.value],
+  () => {
+    startLoop();
+  }
+);
 
 let animationFrameId: number | null = null;
 let resizeObserver: ResizeObserver | null = null;
@@ -74,6 +96,93 @@ function getVibrantColor(ratio: number, alpha = 1): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+// 静态预烘焙 64 个频段的颜色配置，杜绝运行时每秒数千次颜色计算与字符串创建
+interface BarColorData {
+  baseDark: string;
+  baseLight: string;
+  peak: string;
+  reflectDark: string;
+  reflectLight: string;
+}
+
+const BAR_COLORS: BarColorData[] = [];
+for (let i = 0; i < BAR_COUNT; i++) {
+  const ratio = i / (BAR_COUNT - 1);
+  BAR_COLORS.push({
+    baseDark: getVibrantColor(ratio, 0.88),
+    baseLight: getVibrantColor(ratio, 0.8),
+    peak: getVibrantColor(Math.min(1, ratio + 0.12), 1),
+    reflectDark: getVibrantColor(ratio, 0.38),
+    reflectLight: getVibrantColor(ratio, 0.28),
+  });
+}
+
+// 预缓存 Canvas 渐变对象，仅在窗口尺寸变动时重新构建
+let barGradientsDark: CanvasGradient[] = [];
+let barGradientsLight: CanvasGradient[] = [];
+let reflectGradientsDark: CanvasGradient[] = [];
+let reflectGradientsLight: CanvasGradient[] = [];
+let mirrorGradients: CanvasGradient[] = [];
+let waveGradients: CanvasGradient[] = [];
+
+function buildGradients(ctx: CanvasRenderingContext2D, width: number, height: number) {
+  const baseMarginBottom = 16;
+  const maxBarHeight = Math.max(10, height - baseMarginBottom - 16);
+  const baselineY = height - baseMarginBottom;
+
+  barGradientsDark = [];
+  barGradientsLight = [];
+  reflectGradientsDark = [];
+  reflectGradientsLight = [];
+
+  for (let i = 0; i < BAR_COUNT; i++) {
+    const gDark = ctx.createLinearGradient(0, baselineY, 0, baselineY - maxBarHeight);
+    gDark.addColorStop(0, BAR_COLORS[i].baseDark);
+    gDark.addColorStop(1, BAR_COLORS[i].peak);
+    barGradientsDark.push(gDark);
+
+    const gLight = ctx.createLinearGradient(0, baselineY, 0, baselineY - maxBarHeight);
+    gLight.addColorStop(0, BAR_COLORS[i].baseLight);
+    gLight.addColorStop(1, BAR_COLORS[i].peak);
+    barGradientsLight.push(gLight);
+
+    const rDark = ctx.createLinearGradient(0, baselineY, 0, baselineY + maxBarHeight * 0.28);
+    rDark.addColorStop(0, BAR_COLORS[i].reflectDark);
+    rDark.addColorStop(1, "rgba(0,0,0,0)");
+    reflectGradientsDark.push(rDark);
+
+    const rLight = ctx.createLinearGradient(0, baselineY, 0, baselineY + maxBarHeight * 0.28);
+    rLight.addColorStop(0, BAR_COLORS[i].reflectLight);
+    rLight.addColorStop(1, "rgba(255,255,255,0)");
+    reflectGradientsLight.push(rLight);
+  }
+
+  // 对称律动模式渐变
+  const centerY = height / 2;
+  const maxHalfH = Math.max(10, centerY - 8);
+  mirrorGradients = [];
+  for (let i = 0; i < BAR_COUNT; i++) {
+    const mg = ctx.createLinearGradient(0, centerY - maxHalfH, 0, centerY + maxHalfH);
+    mg.addColorStop(0, BAR_COLORS[i].peak);
+    mg.addColorStop(0.5, BAR_COLORS[i].baseDark);
+    mg.addColorStop(1, BAR_COLORS[i].peak);
+    mirrorGradients.push(mg);
+  }
+
+  // 极光波浪渐变
+  const waveLayers = [
+    { a: "#10b981", b: "#06b6d4" },
+    { a: "#3b82f6", b: "#8b5cf6" },
+    { a: "#ec4899", b: "#f59e0b" },
+  ];
+  waveGradients = waveLayers.map((l) => {
+    const wg = ctx.createLinearGradient(0, 0, width, 0);
+    wg.addColorStop(0, l.a);
+    wg.addColorStop(1, l.b);
+    return wg;
+  });
+}
+
 // Canvas CSS dimensions
 let cssWidth = 0;
 let cssHeight = 0;
@@ -84,7 +193,7 @@ let lastTimestamp = performance.now();
 
 function updatePhysics(dt: number) {
   const isPlaying = playerState.isPlaying;
-  const vol = playerState.isMuted ? 0 : playerState.volume || 0.8;
+  const vol = playerState.isMuted ? 0 : (playerState.volume !== undefined ? playerState.volume : 0.25);
 
   // Attempt to read real audio frequency data from Web Audio API AnalyserNode
   const analyser = getAudioAnalyser();
@@ -153,12 +262,18 @@ function updatePhysics(dt: number) {
       }
     } else {
       // Paused state: Smoothly collapse to a quiet 2px baseline
+      let maxDiff = 0;
       for (let i = 0; i < BAR_COUNT; i++) {
-        barHeights[i] += (0.02 - barHeights[i]) * 0.12;
-        peakHeights[i] += (0.02 - peakHeights[i]) * 0.12;
+        const target = 0.02;
+        const diff = Math.abs(barHeights[i] - target) + Math.abs(peakHeights[i] - target);
+        if (diff > maxDiff) maxDiff = diff;
+        barHeights[i] += (target - barHeights[i]) * 0.12;
+        peakHeights[i] += (target - peakHeights[i]) * 0.12;
       }
+      return maxDiff < 0.005;
     }
   }
+  return false;
 }
 
 function render() {
@@ -174,7 +289,7 @@ function render() {
   const dt = Math.min(40, now - lastTimestamp);
   lastTimestamp = now;
 
-  updatePhysics(dt);
+  const isSettled = updatePhysics(dt);
 
   const dpr = window.devicePixelRatio || 1;
   const isLight = document.documentElement.classList.contains("light");
@@ -192,6 +307,12 @@ function render() {
   }
 
   ctx.restore();
+
+  // 若处于暂停/静音状态且所有频谱柱已稳定归零至基准线，停止循环以彻底释放 CPU 与 GC 资源
+  if (isSettled && (!playerState.isPlaying || playerState.isMuted || (playerState.volume || 0) === 0)) {
+    animationFrameId = null;
+    return;
+  }
 
   animationFrameId = requestAnimationFrame(render);
 }
@@ -214,7 +335,7 @@ function drawRoundRect(
   ctx.fillRect(x, y, w, h);
 }
 
-// Mode 1: 炫彩柱状 (High-Impact Spectrum Bars with Peak Caps & Reflection)
+// Mode 1: 炫彩柱状 (High-Performance Spectrum Bars with Peak Caps & Reflection)
 function renderBars(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -222,53 +343,37 @@ function renderBars(
   isLight: boolean
 ) {
   const baseMarginBottom = 16;
-  const maxBarHeight = height - baseMarginBottom - 16; // Up to 80px high
+  const maxBarHeight = height - baseMarginBottom - 16;
   const barGap = 3.5;
   const totalGap = (BAR_COUNT - 1) * barGap;
   const barWidth = Math.max(3, (width - 48 - totalGap) / BAR_COUNT);
   const startX = (width - (BAR_COUNT * barWidth + totalGap)) / 2;
   const baselineY = height - baseMarginBottom;
+  const r = Math.min(barWidth / 2, 3);
+  const peakColor = isLight ? "#1a1d17" : "#ffffff";
+
+  const barGrads = isLight ? barGradientsLight : barGradientsDark;
+  const refGrads = isLight ? reflectGradientsLight : reflectGradientsDark;
 
   for (let i = 0; i < BAR_COUNT; i++) {
     const x = startX + i * (barWidth + barGap);
-    const ratio = i / (BAR_COUNT - 1);
     const bHeight = Math.max(3, barHeights[i] * maxBarHeight);
     const y = baselineY - bHeight;
 
-    // Main vibrant gradient for this frequency column
-    const barGradient = ctx.createLinearGradient(0, baselineY, 0, y);
-    const baseColor = getVibrantColor(ratio, isLight ? 0.8 : 0.88);
-    const peakColor = getVibrantColor(Math.min(1, ratio + 0.12), 1);
-    barGradient.addColorStop(0, baseColor);
-    barGradient.addColorStop(1, peakColor);
-
-    ctx.save();
-    // Ambient glow halo
-    ctx.shadowBlur = isLight ? 6 : 12;
-    ctx.shadowColor = getVibrantColor(ratio, isLight ? 0.35 : 0.7);
-
-    // Draw main bar with rounded top
-    ctx.fillStyle = barGradient;
-    const r = Math.min(barWidth / 2, 3);
+    // 主频段炫彩能量柱（零临时内存与渐变对象开销）
+    ctx.fillStyle = barGrads[i] || BAR_COLORS[i].baseDark;
     drawRoundRect(ctx, x, y, barWidth, bHeight, [r, r, 0, 0]);
 
-    // Floating Peak Cap (High-Fi style)
+    // 峰值悬浮指示点 (Peak Cap)
     const peakH = peakHeights[i] * maxBarHeight;
     const peakY = Math.max(3, baselineY - peakH - 4);
-    ctx.fillStyle = isLight ? "#1a1d17" : "#ffffff";
-    ctx.shadowBlur = isLight ? 3 : 6;
-    ctx.shadowColor = isLight ? "rgba(0,0,0,0.3)" : "#ffffff";
+    ctx.fillStyle = peakColor;
     drawRoundRect(ctx, x, peakY, barWidth, 2.5, [1, 1, 1, 1]);
 
-    // Glass Floor Inverted Reflection
+    // 镜面玻璃倒影反射
     const reflectH = bHeight * 0.28;
-    const reflectGrad = ctx.createLinearGradient(0, baselineY, 0, baselineY + reflectH);
-    reflectGrad.addColorStop(0, getVibrantColor(ratio, isLight ? 0.28 : 0.38));
-    reflectGrad.addColorStop(1, getVibrantColor(ratio, 0));
-    ctx.fillStyle = reflectGrad;
+    ctx.fillStyle = refGrads[i] || BAR_COLORS[i].reflectDark;
     drawRoundRect(ctx, x, baselineY + 1, barWidth, reflectH, [0, 0, r, r]);
-
-    ctx.restore();
   }
 }
 
@@ -280,31 +385,25 @@ function renderWaves(
   isLight: boolean
 ) {
   const baselineY = height - 12;
-  const layers = [
-    { colorA: "#10b981", colorB: "#06b6d4", speed: 1.0, amp: 1.0, alpha: isLight ? 0.48 : 0.45 },
-    { colorA: "#3b82f6", colorB: "#8b5cf6", speed: 1.3, amp: 0.85, alpha: isLight ? 0.42 : 0.4 },
-    { colorA: "#ec4899", colorB: "#f59e0b", speed: 0.8, amp: 0.7, alpha: isLight ? 0.38 : 0.35 },
-  ];
+  const layerAlphas = isLight ? [0.48, 0.42, 0.38] : [0.45, 0.4, 0.35];
+  const layerAmps = [1.0, 0.85, 0.7];
+  const step = width / (BAR_COUNT - 1);
+  const availableH = height - 24;
 
-  layers.forEach((layer, layerIdx) => {
+  for (let layerIdx = 0; layerIdx < 3; layerIdx++) {
     ctx.save();
-    const waveGrad = ctx.createLinearGradient(0, 0, width, 0);
-    waveGrad.addColorStop(0, layer.colorA);
-    waveGrad.addColorStop(1, layer.colorB);
-
-    ctx.fillStyle = waveGrad;
-    ctx.globalAlpha = layer.alpha;
-    ctx.shadowBlur = isLight ? 8 : 18;
-    ctx.shadowColor = layer.colorB;
+    ctx.fillStyle = waveGradients[layerIdx] || "#10b981";
+    ctx.globalAlpha = layerAlphas[layerIdx];
 
     ctx.beginPath();
     ctx.moveTo(0, baselineY);
 
-    const step = width / (BAR_COUNT - 1);
+    const amp = layerAmps[layerIdx];
+
     for (let i = 0; i < BAR_COUNT; i++) {
       const x = i * step;
       const idxOffset = (i + layerIdx * 8) % BAR_COUNT;
-      const h = barHeights[idxOffset] * (height - 24) * layer.amp;
+      const h = barHeights[idxOffset] * availableH * amp;
       const y = baselineY - h;
 
       if (i === 0) {
@@ -312,7 +411,7 @@ function renderWaves(
       } else {
         const prevX = (i - 1) * step;
         const prevIdx = (i - 1 + layerIdx * 8) % BAR_COUNT;
-        const prevY = baselineY - barHeights[prevIdx] * (height - 24) * layer.amp;
+        const prevY = baselineY - barHeights[prevIdx] * availableH * amp;
         const cX = (prevX + x) / 2;
         const cY = (prevY + y) / 2;
         ctx.quadraticCurveTo(prevX, prevY, cX, cY);
@@ -323,7 +422,7 @@ function renderWaves(
     ctx.closePath();
     ctx.fill();
     ctx.restore();
-  });
+  }
 }
 
 // Mode 3: 对称律动 (High-Impact Mirrored Dual-Sided Equalizer)
@@ -338,39 +437,25 @@ function renderMirror(
   const totalGap = (BAR_COUNT - 1) * barGap;
   const barWidth = Math.max(3, (width - 48 - totalGap) / BAR_COUNT);
   const startX = (width - (BAR_COUNT * barWidth + totalGap)) / 2;
-  const maxHalfH = centerY - 8; // Expands up to 48px each direction (total 96px!)
+  const maxHalfH = centerY - 8;
+  const r = Math.min(barWidth / 2, 2.5);
+  const peakColor = isLight ? "#1a1d17" : "#ffffff";
 
   for (let i = 0; i < BAR_COUNT; i++) {
     const x = startX + i * (barWidth + barGap);
-    const ratio = i / (BAR_COUNT - 1);
     const halfH = Math.max(3, barHeights[i] * maxHalfH);
 
-    const grad = ctx.createLinearGradient(0, centerY - halfH, 0, centerY + halfH);
-    grad.addColorStop(0, getVibrantColor(ratio, 1));
-    grad.addColorStop(0.5, getVibrantColor(Math.min(1, ratio + 0.1), 0.75));
-    grad.addColorStop(1, getVibrantColor(ratio, 1));
-
-    ctx.save();
-    ctx.shadowBlur = isLight ? 6 : 10;
-    ctx.shadowColor = getVibrantColor(ratio, 0.5);
-    ctx.fillStyle = grad;
-
-    const r = Math.min(barWidth / 2, 2.5);
-    // Draw mirrored bar
+    ctx.fillStyle = mirrorGradients[i] || BAR_COLORS[i].baseDark;
     drawRoundRect(ctx, x, centerY - halfH, barWidth, halfH * 2, [r, r, r, r]);
 
     // Floating Peak Cap (Top)
     const topPeakY = centerY - peakHeights[i] * maxHalfH - 3.5;
-    ctx.fillStyle = isLight ? "#1a1d17" : "#ffffff";
-    ctx.shadowBlur = isLight ? 2 : 5;
-    ctx.shadowColor = isLight ? "rgba(0,0,0,0.25)" : "#ffffff";
+    ctx.fillStyle = peakColor;
     drawRoundRect(ctx, x, topPeakY, barWidth, 2, [1, 1, 1, 1]);
 
     // Floating Peak Cap (Bottom)
     const bottomPeakY = centerY + peakHeights[i] * maxHalfH + 1.5;
     drawRoundRect(ctx, x, bottomPeakY, barWidth, 2, [1, 1, 1, 1]);
-
-    ctx.restore();
   }
 }
 
@@ -383,6 +468,12 @@ function handleResize() {
   cssHeight = rect.height;
   canvas.width = Math.max(1, Math.round(rect.width * dpr));
   canvas.height = Math.max(1, Math.round(rect.height * dpr));
+
+  const ctx = canvas.getContext("2d");
+  if (ctx && cssWidth > 0 && cssHeight > 0) {
+    buildGradients(ctx, cssWidth, cssHeight);
+  }
+  startLoop();
 }
 
 onMounted(() => {
@@ -405,9 +496,13 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="spectrum-container relative w-full h-28 flex items-end justify-center select-none overflow-hidden">
-    <!-- Visualizer Canvas -->
-    <canvas ref="canvasRef" class="w-full h-full block pointer-events-none"></canvas>
+  <div class="spectrum-container relative w-full h-20 sm:h-24 flex items-end justify-center select-none overflow-hidden">
+    <!-- Visualizer Canvas (硬件合成层加速，GPU 滤镜) -->
+    <canvas
+      ref="canvasRef"
+      class="w-full h-full block pointer-events-none drop-shadow-[0_4px_12px_rgba(214,243,121,0.22)] will-change-transform"
+      style="transform: translateZ(0);"
+    ></canvas>
 
     <!-- Spectrum Mode Switcher & Indicator -->
     <div class="absolute bottom-2 right-6 z-20 flex items-center gap-2 pointer-events-auto">

@@ -1,6 +1,20 @@
 use std::collections::HashMap;
+use std::sync::OnceLock;
 use tauri::Window;
 use serde::{Deserialize, Serialize};
+
+static HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+fn get_http_client() -> &'static reqwest::Client {
+    HTTP_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(12))
+            .pool_idle_timeout(std::time::Duration::from_secs(60))
+            .pool_max_idle_per_host(10)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
 
 #[derive(Serialize, Deserialize, Debug)]
 pub struct HttpResponsePayload {
@@ -42,10 +56,7 @@ async fn ncm_http_request(
     headers: HashMap<String, String>,
     body: Option<String>,
 ) -> Result<HttpResponsePayload, String> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(12))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = get_http_client();
 
     let mut req = match method.to_uppercase().as_str() {
         "POST" => client.post(&url),
@@ -87,6 +98,20 @@ async fn ncm_http_request(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "windows")]
+    {
+        let current_args = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").unwrap_or_default();
+        let optimize_flags = "--disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows";
+        let new_args = if current_args.is_empty() {
+            optimize_flags.to_string()
+        } else {
+            format!("{} {}", current_args, optimize_flags)
+        };
+        unsafe {
+            std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", new_args);
+        }
+    }
+
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![

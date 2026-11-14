@@ -6,6 +6,7 @@ import PlayerBar from "./components/PlayerBar.vue";
 import DiscoverView from "./components/DiscoverView.vue";
 import PlaylistView from "./components/PlaylistView.vue";
 import ToplistView from "./components/ToplistView.vue";
+import XiaoMaView from "./components/XiaoMaView.vue";
 import SearchView from "./components/SearchView.vue";
 import TrackListView from "./components/TrackListView.vue";
 import VinylPlayer from "./components/VinylPlayer.vue";
@@ -47,6 +48,11 @@ function navigateTo(view: NavView, payload?: { playlist?: Playlist | null; searc
     playlist: selectedPlaylist.value,
     search: searchKeyword.value,
   });
+  // 限制历史栈容量（防止长时间浏览将海量歌单与音轨对象常驻内存）
+  const MAX_HISTORY = 30;
+  if (navHistory.value.length > MAX_HISTORY) {
+    navHistory.value = navHistory.value.slice(navHistory.value.length - MAX_HISTORY);
+  }
   historyIndex.value = navHistory.value.length - 1;
 }
 
@@ -175,6 +181,11 @@ onUnmounted(() => {
 
         <ToplistView
           v-else-if="currentView === 'toplist'"
+          @select-playlist="handleSelectPlaylist"
+        />
+
+        <XiaoMaView
+          v-else-if="currentView === 'xiaoma'"
           @select-playlist="handleSelectPlaylist"
         />
 

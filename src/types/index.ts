@@ -8,6 +8,12 @@ export interface Album {
   id: number;
   name: string;
   picUrl: string;
+  size?: number;
+  publishTime?: number;
+  company?: string;
+  description?: string;
+  subType?: string;
+  type?: string;
 }
 
 export interface Song {
@@ -36,6 +42,7 @@ export interface Playlist {
   creator?: Creator;
   tags?: string[];
   tracks?: Song[];
+  isAlbum?: boolean;
 }
 
 export interface Banner {
@@ -53,7 +60,7 @@ export interface LyricLine {
 
 export type PlayMode = "sequence" | "loop" | "shuffle";
 
-export type NavView = "discover" | "playlists" | "toplist" | "search" | "playlist-detail" | "history" | "liked";
+export type NavView = "discover" | "playlists" | "toplist" | "search" | "playlist-detail" | "history" | "liked" | "xiaoma";
 
 export type SongQuality = "standard" | "higher" | "exhigh" | "lossless" | "hires" | "jymaster";
 
@@ -63,4 +70,34 @@ export interface QualityOption {
   badge: string;
   sub: string;
   available?: boolean;
+}
+
+export interface CommentUser {
+  userId: number;
+  nickname: string;
+  avatarUrl: string;
+  vipType?: number;
+}
+
+export interface CommentReply {
+  user: CommentUser;
+  content: string;
+}
+
+export interface SongComment {
+  id: number;
+  content: string;
+  time: number;
+  timeStr?: string;
+  likedCount: number;
+  liked?: boolean;
+  user: CommentUser;
+  beReplied?: CommentReply[];
+  ipLocation?: string;
+}
+
+export interface CommentsData {
+  total: number;
+  hotComments: SongComment[];
+  comments: SongComment[];
 }

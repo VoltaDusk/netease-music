@@ -1,5 +1,5 @@
 import { reactive } from "vue";
-import type { Song, PlayMode, LyricLine, SongQuality, QualityOption } from "../types";
+import type { Song, PlayMode, LyricLine, SongQuality, QualityOption, SongComment, CommentsData } from "../types";
 import { api, DEMO_SONGS, DEFAULT_COVER_URL } from "../services/api";
 import { userState } from "./user";
 
@@ -135,14 +135,19 @@ export const playerState = reactive({
   isPlaying: false,
   currentTime: 0,
   duration: 0,
-  volume: 0.8,
+  volume: 0.25,
   isMuted: false,
   playMode: "sequence" as PlayMode,
   lyrics: [] as LyricLine[],
   currentLyricIndex: 0,
   isVinylOpen: false,
+  vinylActiveTab: "lyrics" as "lyrics" | "comments",
   isQueueOpen: false,
   isSettingsOpen: false,
+  // 歌曲评论管理
+  commentCount: 0,
+  currentComments: { total: 0, hotComments: [], comments: [] } as CommentsData,
+  isLoadingComments: false,
   history: loadHistory(),
   likedIds: loadLikedIds(),
   likedSongs: loadLikedSongsCache(),
@@ -188,7 +193,6 @@ audio.addEventListener("ended", () => {
 
 audio.addEventListener("play", () => {
   playerState.isPlaying = true;
-  getAudioAnalyser();
 });
 
 audio.addEventListener("pause", () => {
@@ -196,6 +200,7 @@ audio.addEventListener("pause", () => {
 });
 
 audio.addEventListener("error", (e) => {
+  if (!audio.src || audio.src === window.location.href) return;
   console.warn("Audio playback error, falling back...", e);
   playerState.isLoading = false;
   playerState.isPlaying = false;
@@ -204,22 +209,42 @@ audio.addEventListener("error", (e) => {
 });
 
 function updateLyricIndex(time: number) {
-  if (!playerState.lyrics.length) return;
+  const lyrics = playerState.lyrics;
+  if (!lyrics.length) return;
+  let low = 0;
+  let high = lyrics.length - 1;
   let idx = 0;
-  for (let i = 0; i < playerState.lyrics.length; i++) {
-    if (time >= playerState.lyrics[i].time) {
-      idx = i;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    if (lyrics[mid].time <= time) {
+      idx = mid;
+      low = mid + 1;
     } else {
-      break;
+      high = mid - 1;
     }
   }
-  playerState.currentLyricIndex = idx;
+  if (playerState.currentLyricIndex !== idx) {
+    playerState.currentLyricIndex = idx;
+  }
 }
+
+// 追踪并清理悬空的音质切换监听器，杜绝闭包堆积泄漏
+let pendingQualityCleanup: (() => void) | null = null;
 
 export const playerActions = {
   async playSong(song: Song, newPlaylist?: Song[]) {
-    getAudioAnalyser();
+    if (pendingQualityCleanup) {
+      pendingQualityCleanup();
+      pendingQualityCleanup = null;
+    }
+
+    // 立即暂停旧音频，释放网络与解码缓冲，杜绝切歌迟钝
+    audio.pause();
+    audio.currentTime = 0;
+
     song = sanitizeSongCover(song);
+    const targetSongId = song.id;
+
     if (newPlaylist && newPlaylist.length > 0) {
       playerState.playlist = newPlaylist.map(sanitizeSongCover);
       const idx = playerState.playlist.findIndex((s) => s.id === song.id);
@@ -239,6 +264,7 @@ export const playerActions = {
     playerState.hasError = false;
     playerState.currentTime = 0;
     playerState.duration = song.dt / 1000;
+    playerState.isPlaying = true;
 
     // Record History
     const existsIdx = playerState.history.findIndex((s) => s.id === song.id);
@@ -249,19 +275,30 @@ export const playerActions = {
     if (playerState.history.length > 50) playerState.history.pop();
     localStorage.setItem(STORAGE_KEY_HISTORY, JSON.stringify(playerState.history));
 
-    // Fetch Lyrics in parallel
+    // Fetch Lyrics in parallel with race condition guard
     api.getLyric(song.id).then((res) => {
-      playerState.lyrics = res.lrc;
-      playerState.currentLyricIndex = 0;
+      if (playerState.currentSong?.id === targetSongId) {
+        playerState.lyrics = res.lrc;
+        playerState.currentLyricIndex = 0;
+      }
     });
 
-    // 异步查询该歌曲从 API 支持的全部音质等级
+    // 异步查询该歌曲从 API 支持的全部音质等级（竞态保护）
     api.getSongQualities(song.id).then((qualities) => {
-      playerState.availableQualities = qualities;
+      if (playerState.currentSong?.id === targetSongId) {
+        playerState.availableQualities = qualities;
+      }
     });
+
+    // 若黑胶评论抽屉正处于开启状态，才按需加载评论，杜绝切歌时无谓请求堵塞队列
+    if (playerState.isVinylOpen && playerState.vinylActiveTab === "comments") {
+      this.loadSongComments(song.id);
+    }
 
     try {
       const res = await api.getSongUrl(song.id, playerState.quality);
+      if (playerState.currentSong?.id !== targetSongId) return;
+
       playerState.currentBitrate = res.br || 0;
       if (res.level) {
         playerState.actualQuality = res.level;
@@ -269,12 +306,15 @@ export const playerActions = {
         playerState.actualQuality = playerState.quality;
       }
       audio.src = res.url;
+      audio.load();
       audio.play().catch((err) => {
         console.warn("Autoplay blocked or error:", err);
       });
     } catch (err) {
-      console.error("Failed to load audio:", err);
-      playerState.isLoading = false;
+      if (playerState.currentSong?.id === targetSongId) {
+        console.error("Failed to load audio:", err);
+        playerState.isLoading = false;
+      }
     }
   },
 
@@ -285,22 +325,39 @@ export const playerActions = {
 
     if (!playerState.currentSong) return;
 
+    if (pendingQualityCleanup) {
+      pendingQualityCleanup();
+      pendingQualityCleanup = null;
+    }
+
     const currentPos = audio.currentTime;
     const wasPlaying = playerState.isPlaying;
+    const targetSongId = playerState.currentSong.id;
 
     playerState.isLoading = true;
     try {
-      const res = await api.getSongUrl(playerState.currentSong.id, level);
+      const res = await api.getSongUrl(targetSongId, level);
+      if (playerState.currentSong?.id !== targetSongId) return;
+
       playerState.currentBitrate = res.br || 0;
       if (res.level) {
         playerState.actualQuality = res.level;
       }
 
       if (res.url) {
-        let isHandled = false;
+        let isDone = false;
+        const cleanup = () => {
+          if (isDone) return;
+          isDone = true;
+          audio.removeEventListener("canplay", handleCanPlay);
+          audio.removeEventListener("error", cleanup);
+          if (pendingQualityCleanup === cleanup) {
+            pendingQualityCleanup = null;
+          }
+        };
+
         const handleCanPlay = () => {
-          if (isHandled) return;
-          isHandled = true;
+          cleanup();
           if (Number.isFinite(currentPos) && currentPos > 0) {
             audio.currentTime = currentPos;
             playerState.currentTime = currentPos;
@@ -308,10 +365,11 @@ export const playerActions = {
           if (wasPlaying) {
             audio.play().catch(console.warn);
           }
-          audio.removeEventListener("canplay", handleCanPlay);
         };
 
-        audio.addEventListener("canplay", handleCanPlay);
+        pendingQualityCleanup = cleanup;
+        audio.addEventListener("canplay", handleCanPlay, { once: true });
+        audio.addEventListener("error", cleanup, { once: true });
         audio.src = res.url;
         audio.load();
       }
@@ -323,7 +381,6 @@ export const playerActions = {
   },
 
   togglePlay() {
-    getAudioAnalyser();
     if (!playerState.currentSong) {
       if (playerState.playlist.length > 0) {
         this.playSong(playerState.playlist[0]);
@@ -484,5 +541,59 @@ export const playerActions = {
     audio.pause();
     playerState.currentSong = null;
     playerState.isPlaying = false;
+  },
+
+  async loadSongComments(songId: number, append = false, offset = 0) {
+    if (!append) {
+      playerState.isLoadingComments = true;
+    }
+    try {
+      const res = await api.getSongComments(songId, 30, offset);
+      // 避免快速切歌时异步请求返回晚于切歌操作，造成评论错位与无效对象引用
+      if (playerState.currentSong?.id !== songId) return;
+
+      if (append) {
+        playerState.currentComments.comments.push(...res.comments);
+      } else {
+        playerState.currentComments = res;
+      }
+      playerState.commentCount = res.total;
+    } catch (err) {
+      if (playerState.currentSong?.id === songId) {
+        console.warn("Failed to load song comments:", err);
+      }
+    } finally {
+      if (playerState.currentSong?.id === songId) {
+        playerState.isLoadingComments = false;
+      }
+    }
+  },
+
+  openVinylWithTab(tab: "lyrics" | "comments" = "lyrics") {
+    playerState.vinylActiveTab = tab;
+    playerState.isVinylOpen = true;
+    if (tab === "comments" && playerState.currentSong) {
+      if (!playerState.currentComments || playerState.currentComments.hotComments.length === 0) {
+        this.loadSongComments(playerState.currentSong.id);
+      }
+    }
+  },
+
+  toggleLikeComment(commentId: number) {
+    const findAndToggle = (list: SongComment[]) => {
+      const c = list.find((item) => item.id === commentId);
+      if (c) {
+        c.liked = !c.liked;
+        c.likedCount += c.liked ? 1 : -1;
+        if (playerState.currentSong) {
+          api.likeComment(playerState.currentSong.id, commentId, c.liked);
+        }
+        return true;
+      }
+      return false;
+    };
+    if (!findAndToggle(playerState.currentComments.hotComments)) {
+      findAndToggle(playerState.currentComments.comments);
+    }
   },
 };

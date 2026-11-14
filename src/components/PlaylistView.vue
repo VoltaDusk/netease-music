@@ -24,6 +24,29 @@ const isLoading = ref(true);
 
 async function loadDetail() {
   isLoading.value = true;
+  // 1. 若传入的 playlist 已经自带完整 tracks，直接使用
+  if (props.playlist.tracks && props.playlist.tracks.length > 0) {
+    fullPlaylist.value = props.playlist;
+    tracks.value = props.playlist.tracks;
+    isLoading.value = false;
+    return;
+  }
+
+  // 2. 若是专辑，明确调用专辑详情接口
+  if (props.playlist.isAlbum) {
+    try {
+      const res = await api.getAlbumDetail(props.playlist.id);
+      fullPlaylist.value = res.playlist;
+      tracks.value = res.tracks;
+    } catch (err) {
+      console.error("Failed to load album detail:", err);
+    } finally {
+      isLoading.value = false;
+    }
+    return;
+  }
+
+  // 3. 普通歌单请求
   try {
     const res = await api.getPlaylistDetail(props.playlist.id);
     fullPlaylist.value = res.playlist;
@@ -113,7 +136,7 @@ function handleImgError(e: Event) {
         <div>
           <div class="flex items-center gap-2">
             <span class="px-2 py-0.5 rounded-[5px] text-[10px] font-bold font-mono tracking-wider uppercase bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent-border)]">
-              歌单
+              {{ fullPlaylist.isAlbum ? '专辑' : '歌单' }}
             </span>
             <h1 class="text-xl font-bold text-[var(--text-primary)] tracking-tight">
               {{ fullPlaylist.name }}
