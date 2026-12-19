@@ -1,6 +1,6 @@
 # 云音乐
 
-纯 Rust + **GPUI**（Zed 同款 GPU 加速原生界面框架）重构的网易云音乐桌面端，**不依赖 WebView2 / Chromium 内核**，降低内存占用与启动耗时。
+纯 Rust + **GPUI** 重构的网易云音乐桌面端，**不依赖 WebView2 / Chromium 内核**，降低内存占用与启动耗时。
 
 ## 核心特性
 
