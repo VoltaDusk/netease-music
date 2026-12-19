@@ -1,3 +1,10 @@
+
+## 界面预览
+
+| 发现页| 歌词页 |
+| :---: | :---: |
+| ![发现页](screenshots\media_1797692412300_78d2a531.jpg) | ![歌词页](screenshots\media_1797692452814_1e525ad2.jpg) |
+
 # 云音乐
 
 纯 Rust + **GPUI** 重构的网易云音乐桌面端，**不依赖 WebView2 / Chromium 内核**，降低内存占用与启动耗时。
@@ -14,7 +21,7 @@
 
 ```powershell
 # 开发模式快速运行
-cd gpui-client
+
 cargo run
 
 # 编译 Release 正式版（输出至 target/release/cloudmusic-gpui.exe）
