@@ -3,7 +3,7 @@
 
 | 发现页| 歌词页 |
 | :---: | :---: |
-| ![发现页](screenshots\media_1797692412300_78d2a531.jpg) | ![歌词页](screenshots\media_1797692452814_1e525ad2.jpg) |
+| ![发现页](screenshots/media_1797692412300_78d2a531.jpg) | ![歌词页](screenshots/media_1797692452814_1e525ad2.jpg) |
 
 # 云音乐
 
